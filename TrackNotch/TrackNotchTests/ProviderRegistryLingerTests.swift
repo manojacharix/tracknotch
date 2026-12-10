@@ -54,6 +54,24 @@ final class ProviderRegistryLingerTests: XCTestCase {
                        "a no-op update must not re-trigger lingering or order changes")
     }
 
+    /// Saving or removing a Claude OAuth token in Settings re-runs the wiring.
+    /// Each run must replace the previous subscriptions, not add to them:
+    /// a leftover JSONL-estimate sink kept overwriting the real 5h/7d numbers
+    /// with "100% (631M / 2.5M)" until the app was relaunched.
+    func test_claudeTracking_rewiringDoesNotStackSubscriptions() {
+        let registry = ProviderRegistry.shared
+        let monitor = ClaudeCodeMonitor.shared
+
+        registry.startClaudeUsageTracking(monitor: monitor)
+        let baseline = registry.claudeSubscriptionCount
+        XCTAssertGreaterThan(baseline, 0)
+
+        registry.startClaudeUsageTracking(monitor: monitor)   // e.g. token saved
+        registry.startClaudeUsageTracking(monitor: monitor)   // e.g. token removed
+        XCTAssertEqual(registry.claudeSubscriptionCount, baseline,
+                       "re-wiring must tear down the previous Claude subscriptions")
+    }
+
     // MARK: - Helpers
 
     private func makeUsage(

@@ -22,6 +22,8 @@ final class ProviderRegistry: ObservableObject {
 
     private static let orderKey = "providerOrder"
     private var cancellables = Set<AnyCancellable>()
+    /// Claude Code wiring only, so it can be rebuilt when the OAuth token changes.
+    private var claudeCancellables = Set<AnyCancellable>()
 
     /// Linger timers: keep a provider visible after it stops actively consuming.
     /// 4s gives enough runway to bridge polling gaps and the full collapse animation
@@ -138,40 +140,54 @@ final class ProviderRegistry: ObservableObject {
         usageMap.removeValue(forKey: provider)
     }
 
-    /// Sets up Claude Code usage tracking. If an OAuth token is available, uses the
-    /// rate-limit header fetcher (authoritative 5h/7d %). Otherwise falls back to local JSONL estimate.
+    /// Sets up Claude Code usage tracking. Safe to call again (e.g. after the user
+    /// saves or removes an OAuth token in Settings): the previous wiring is torn
+    /// down first, so only one pipeline ever writes the Claude Code tile.
+    ///
+    /// The data source is chosen on every update, not once at wiring time:
+    /// with an OAuth token, the rate-limit header fetcher (authoritative 5h/7d %);
+    /// without one, the local JSONL weekly estimate.
     func startClaudeUsageTracking(monitor: ClaudeCodeMonitor) {
-        // Cancel any existing subscriptions for Claude Code
+        // Drop the previous subscriptions. Before this, a second call left the
+        // JSONL-estimate sink alive next to the fetcher sink, and every Claude Code
+        // activity tick overwrote the real 5h/7d numbers with the estimate until
+        // the app was relaunched.
+        claudeCancellables.removeAll()
+
+        let fetcher = ClaudeRateLimitFetcher.shared
         if ProviderAuthManager.shared.loadOAuthToken(for: .claudeCode) != nil {
-            // Authoritative: probe Anthropic API for real rate-limit headers
-            let fetcher = ClaudeRateLimitFetcher.shared
             fetcher.start()
-            updateUsage(fetcher.toProviderUsage(monitor: monitor))
-            fetcher.objectWillChange.sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.updateUsage(fetcher.toProviderUsage(monitor: monitor))
-                }
-            }.store(in: &cancellables)
-            monitor.objectWillChange.sink { [weak self] _ in
-                Task { @MainActor in
-                    self?.updateUsage(fetcher.toProviderUsage(monitor: monitor))
-                }
-            }.store(in: &cancellables)
         } else {
-            // Fallback: local JSONL weekly estimate
-            updateUsage(monitor.toProviderUsage())
-            monitor.objectWillChange.sink { [weak self] _ in
-                Task { @MainActor in self?.updateUsage(monitor.toProviderUsage()) }
-            }.store(in: &cancellables)
+            fetcher.stop()
         }
+
+        let publish: () -> Void = { [weak self] in
+            Task { @MainActor in self?.updateUsage(Self.claudeUsage(monitor: monitor, fetcher: fetcher)) }
+        }
+        publish()
+        fetcher.objectWillChange.sink { _ in publish() }.store(in: &claudeCancellables)
+        monitor.objectWillChange.sink { _ in publish() }.store(in: &claudeCancellables)
+
         // isSessionActive drives activeProviders directly (not via usageMap).
         // Force objectWillChange so SwiftUI recomputes activeProviders when session state flips.
         monitor.$isSessionActive
             .removeDuplicates()
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.objectWillChange.send() }
-            .store(in: &cancellables)
+            .store(in: &claudeCancellables)
     }
+
+    /// The Claude Code usage to show right now, read from whichever source is live.
+    static func claudeUsage(monitor: ClaudeCodeMonitor, fetcher: ClaudeRateLimitFetcher) -> ProviderUsage {
+        if ProviderAuthManager.shared.loadOAuthToken(for: .claudeCode) != nil {
+            return fetcher.toProviderUsage(monitor: monitor)
+        }
+        return monitor.toProviderUsage()
+    }
+
+    /// Number of live Claude Code subscriptions. Exposed for tests: it must stay
+    /// constant however many times `startClaudeUsageTracking` runs.
+    var claudeSubscriptionCount: Int { claudeCancellables.count }
 
     private func startAPIFetchers() {
         // Only start if an API key is already saved.
