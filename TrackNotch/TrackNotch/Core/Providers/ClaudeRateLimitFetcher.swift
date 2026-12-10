@@ -24,6 +24,12 @@ final class ClaudeRateLimitFetcher: ObservableObject {
     private let activeInterval: TimeInterval = 60
     private let defaultInterval: TimeInterval = 120
 
+    /// `lastFetchError` value when Anthropic rejects the stored token (HTTP 401).
+    static let invalidTokenError = "Invalid token"
+
+    /// True when the saved OAuth token was rejected and the user needs to paste a new one.
+    var isTokenRejected: Bool { lastFetchError == Self.invalidTokenError }
+
     private init() {}
 
     // MARK: - Lifecycle
@@ -33,6 +39,9 @@ final class ClaudeRateLimitFetcher: ObservableObject {
             TNLog.info("[RateLimit] No OAuth token — skipping start", category: .provider)
             return
         }
+        // A new token gets a clean slate: drop the previous token's 401 so the
+        // red error state clears now instead of after the first probe returns.
+        lastFetchError = nil
         Task { await fetchUsage() }
         schedulePoll()
     }
@@ -49,7 +58,11 @@ final class ClaudeRateLimitFetcher: ObservableObject {
     private func schedulePoll() {
         pollTimer?.invalidate()
         let interval: TimeInterval
-        if ClaudeCodeMonitor.shared.isActivelyConsuming {
+        if isTokenRejected {
+            // A rejected token won't start working on retry; probe rarely until
+            // the user saves a new one (which calls start() and re-polls at once).
+            interval = idleInterval
+        } else if ClaudeCodeMonitor.shared.isActivelyConsuming {
             interval = activeInterval
         } else if lastFetchedAt != nil {
             interval = idleInterval
@@ -100,7 +113,7 @@ final class ClaudeRateLimitFetcher: ObservableObject {
             }
 
             if http.statusCode == 401 {
-                lastFetchError = "Invalid token"
+                lastFetchError = Self.invalidTokenError
                 TNLog.warn("[RateLimit] 401 — OAuth token rejected", category: .provider)
                 return
             }

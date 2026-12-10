@@ -475,6 +475,7 @@ private struct APIKeyRow: View {
 // MARK: - OAuth Token Row (Claude Code rate-limit tracking)
 
 private struct OAuthTokenRow: View {
+    @ObservedObject private var fetcher = ClaudeRateLimitFetcher.shared
     @State private var token: String = ""
     @State private var isSaved: Bool = false
     @State private var isRevealed: Bool = false
@@ -579,6 +580,13 @@ private struct OAuthTokenRow: View {
                     .disabled(token.isEmpty)
                 }
             }
+
+            if isSaved && fetcher.isTokenRejected {
+                Text("Anthropic rejected this token, so 5h / 7d usage can't update. Remove it with ⓧ, run claude setup-token, and paste the new token.")
+                    .font(.system(size: 10, design: .rounded))
+                    .foregroundColor(Color(hex: "fb4141"))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .disabled(!isInitialized)
         .opacity(isInitialized ? 1 : 0.5)
@@ -618,15 +626,13 @@ private struct OAuthTokenRow: View {
         isSaved = true
         token = "••••••••••••••••"
 
-        // Start rate-limit fetcher and re-wire Claude Code usage tracking
-        ClaudeRateLimitFetcher.shared.start()
+        // Re-wire Claude Code usage tracking; this also (re)starts the rate-limit fetcher.
         ProviderRegistry.shared.startClaudeUsageTracking(monitor: ClaudeCodeMonitor.shared)
     }
 
     private func disconnect() {
         ProviderAuthManager.shared.disconnectOAuth(.claudeCode)
-        ClaudeRateLimitFetcher.shared.stop()
-        // Fall back to local JSONL estimate
+        // Fall back to local JSONL estimate; this also stops the rate-limit fetcher.
         ProviderRegistry.shared.startClaudeUsageTracking(monitor: ClaudeCodeMonitor.shared)
         isSaved = false
         token = ""
