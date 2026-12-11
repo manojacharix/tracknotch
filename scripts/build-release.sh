@@ -102,13 +102,19 @@ create-dmg \
 ICNS="$APP_PATH/Contents/Resources/AppIcon.icns"
 if [[ -f "$ICNS" ]]; then
     echo "==> Setting DMG file icon"
-    python3 - "$ICNS" "$DMG_PATH" <<'PYEOF'
-import sys
-from AppKit import NSWorkspace, NSImage
-icns, dmg = sys.argv[1], sys.argv[2]
-img = NSImage.alloc().initWithContentsOfFile_(icns)
-NSWorkspace.sharedWorkspace().setIcon_forFile_options_(img, dmg, 0)
-PYEOF
+    # JavaScript for Automation ships with macOS and bridges to AppKit, so this
+    # works on any Mac. The previous python3 version needed PyObjC, which most
+    # Python installs (Homebrew, pyenv) don't have.
+    osascript -l JavaScript - "$ICNS" "$DMG_PATH" <<'JSEOF'
+ObjC.import("AppKit");
+function run(argv) {
+  const img = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  if (img.isNil()) { throw new Error("cannot read icon " + argv[0]); }
+  if (!$.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, argv[1], 0)) {
+    throw new Error("setIcon failed for " + argv[1]);
+  }
+}
+JSEOF
 fi
 
 echo
