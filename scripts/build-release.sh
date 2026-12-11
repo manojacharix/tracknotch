@@ -84,10 +84,16 @@ echo "==> App built at $APP_PATH"
 # Strip Gatekeeper quarantine from the app bundle so it opens cleanly.
 xattr -cr "$APP_PATH" 2>/dev/null || true
 
-# Build the DMG.
+# Build the DMG. --volicon gives the mounted disk the TrackNotch icon; unlike
+# the file icon set below, it lives inside the image, so it survives download.
+ICNS="$APP_PATH/Contents/Resources/AppIcon.icns"
+VOLICON_ARGS=()
+[[ -f "$ICNS" ]] && VOLICON_ARGS=(--volicon "$ICNS")
+
 echo "==> Packaging DMG"
 create-dmg \
     --volname "TrackNotch $VERSION" \
+    ${VOLICON_ARGS[@]+"${VOLICON_ARGS[@]}"} \
     --window-pos 200 120 \
     --window-size 600 380 \
     --icon-size 96 \
@@ -97,9 +103,24 @@ create-dmg \
     "$DMG_PATH" \
     "$APP_PATH"
 
+# create-dmg copies .VolumeIcon.icns in without the hidden flag, so Finder lists
+# it in the install window. Reopen the image read-write, hide it, recompress.
+if [[ ${#VOLICON_ARGS[@]} -gt 0 ]]; then
+    echo "==> Hiding .VolumeIcon.icns"
+    RW_DMG="$BUILD_DIR/rw.dmg"
+    rm -f "$RW_DMG"
+    hdiutil convert "$DMG_PATH" -format UDRW -o "$RW_DMG" -quiet
+    MNT="$(hdiutil attach -nobrowse -noautoopen "$RW_DMG" | grep -o '/Volumes/.*$' | tail -1)"
+    chflags hidden "$MNT/.VolumeIcon.icns"
+    hdiutil detach -quiet "$MNT"
+    rm -f "$DMG_PATH"
+    hdiutil convert "$RW_DMG" -format UDZO -imagekey zlib-level=9 -o "$DMG_PATH" -quiet
+    rm -f "$RW_DMG"
+fi
+
 # Set the DMG file icon to the app icon so Finder shows it with the TrackNotch
-# icon instead of the generic document icon.
-ICNS="$APP_PATH/Contents/Resources/AppIcon.icns"
+# icon instead of the generic document icon. This is Finder metadata, so it only
+# shows on this Mac: downloads from GitHub drop it.
 if [[ -f "$ICNS" ]]; then
     echo "==> Setting DMG file icon"
     # JavaScript for Automation ships with macOS and bridges to AppKit, so this
